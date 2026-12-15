@@ -1,0 +1,17 @@
+# Python
+venv/
+__pycache__/
+*.pyc
+
+# PyInstaller
+build/
+dist/
+*.spec
+
+# Local data / secrets
+.cube_voip_tracer/
+*.pem
+.env
+
+# Compiling
+HowToCompile.txt
