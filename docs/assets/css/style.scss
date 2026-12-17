@@ -1,0 +1,70 @@
+---
+---
+@import "{{ site.theme }}";
+
+/* ---- dark theme on top of Cayman ---- */
+$bg: #0d1117;
+$panel: #161b22;
+$border: #30363d;
+$text: #c9d1d9;
+$muted: #8b949e;
+$accent: #58a6ff;
+$accent-strong: #1f6feb;
+
+body {
+  background: $bg;
+  color: $text;
+}
+
+.page-header {
+  background-color: #0b2a4a;
+  background-image: linear-gradient(120deg, #0b2a4a, #1f4e8c);
+  border-bottom: 1px solid $border;
+}
+.project-name { color: #ffffff; }
+.project-tagline { color: #b6c6dc; }
+
+.main-content {
+  color: $text;
+
+  h1, h2, h3, h4, h5, h6 { color: $accent; }
+  h2 { border-bottom: 1px solid $border; padding-bottom: 0.3rem; }
+  a { color: $accent; }
+  a:hover { color: #79c0ff; }
+  strong { color: #f0f6fc; }
+  hr { background-color: $border; border: 0; height: 1px; }
+  blockquote { color: $muted; border-left: 0.3rem solid $border; }
+
+  code, pre {
+    background-color: $panel;
+    color: #e6edf3;
+    border: 1px solid $border;
+  }
+  table th, table td { border: 1px solid $border; color: $text; }
+  table th { background: $panel; color: #f0f6fc; }
+  table tr:nth-child(even) td { background: #11161d; }
+
+  img {
+    max-width: 100%;
+    border: 1px solid $border;
+    border-radius: 6px;
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.5);
+  }
+
+  /* buttons: Cayman styles .btn for its dark header only (white text), so restyle them here */
+  .btn {
+    display: inline-block;
+    margin: 0 0.5rem 1rem 0;
+    padding: 0.6rem 1.1rem;
+    color: #ffffff;
+    background-color: $accent-strong;
+    border: 1px solid $accent;
+    border-radius: 0.3rem;
+    text-decoration: none;
+    font-weight: 600;
+  }
+  .btn:hover { color: #ffffff; background-color: $accent; border-color: #79c0ff; }
+}
+
+.site-footer, .site-footer-owner, .site-footer-credits { color: $muted; }
+.site-footer { border-top: 1px solid $border; }
