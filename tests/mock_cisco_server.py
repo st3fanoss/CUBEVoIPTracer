@@ -12,6 +12,99 @@ SHOW_VERSION = (
 )
 PROMPT = "CUBE1#"
 
+IP_BRIEF = (
+    "Interface              IP-Address      OK? Method Status                Protocol\r\n"
+    "GigabitEthernet0/0/0   10.192.251.33   YES NVRAM  up                    up\r\n"
+    "GigabitEthernet0/0/1   10.192.250.33   YES NVRAM  up                    up\r\n"
+    "GigabitEthernet0/0/2   unassigned      YES NVRAM  administratively down down\r\n"
+    "Service-Engine0/4/0    unassigned      YES unset  up                    up\r\n"
+    "GigabitEthernet0       10.192.33.33    YES NVRAM  up                    up"
+)
+INTERFACE_DESC = {"GigabitEthernet0/0/0": "*** INTERNAL  ***", "GigabitEthernet0/0/1": None,
+                  "GigabitEthernet0": "Management"}
+
+# Mutable state of the fake router (the mock runs in the test's process, so tests can read/modify it)
+STATE = {}
+
+
+def reset_state(**flags):
+    """Fresh router state. flags: fail_start / fail_export / fail_copy / fail_delete (bool)."""
+    STATE.clear()
+    STATE.update(captures={}, flash=set(), copies=[], log=[], fail_start=False, fail_export=False,
+                 fail_copy=False, fail_delete=False)
+    STATE.update(flags)
+
+
+reset_state()
+
+
+def _capture_answer(cmd):
+    import re
+    caps, flash = STATE["captures"], STATE["flash"]
+    m = re.match(r"monitor capture (\S+) (.+)$", cmd)
+    if m:
+        name, rest = m.groups()
+        if rest.startswith("buffer size"):
+            caps[name] = {"cfg": rest, "active": False}
+        elif rest.startswith("limit pps"):
+            if name not in caps:
+                return "% Capture point does not exist"
+        elif rest == "start":
+            if STATE["fail_start"]:
+                return "Unable to activate Capture."
+            caps[name]["active"] = True
+            return f"Started capture point : {name}"
+        elif rest == "stop":
+            if name in caps:
+                caps[name]["active"] = False
+        elif rest.startswith("export flash:/"):
+            if STATE["fail_export"]:
+                flash.add(rest[len("export flash:/"):])          # half written file
+                return "% Failed to export capture buffer"
+            flash.add(rest[len("export flash:/"):])
+            return "Exported Successfully"
+        return ""
+    m = re.match(r"no monitor capture (\S+)", cmd)
+    if m:
+        if cmd == f"no monitor capture {m.group(1)}":
+            caps.pop(m.group(1), None)
+        return ""
+    m = re.match(r"show monitor capture (\S+)$", cmd)
+    if m:
+        c = caps.get(m.group(1))
+        if not c:
+            return "% Capture point does not exist"
+        return (f"Status Information for Capture {m.group(1)}\r\n  Target Type:\r\n"
+                f" Interface: GigabitEthernet0/0/0, Direction: BOTH\r\n"
+                f"   Status : {'Active' if c['active'] else 'Inactive'}\r\n  Filter Details:\r\n    Capture all packets")
+    m = re.match(r"copy flash:/(\S+) (sftp://\S+)$", cmd)
+    if m:
+        if STATE["fail_copy"]:
+            return f"%Error opening {m.group(2)} (Connection timed out)"
+        if m.group(1) not in flash:
+            return "%Error opening flash:/" + m.group(1) + " (No such file or directory)"
+        STATE["copies"].append((m.group(1), m.group(2)))
+        return "Writing " + m.group(1) + " !!\r\n[OK - 100 bytes]\r\n\r\n100 bytes copied in 0.5 secs (200 bytes/sec)"
+    m = re.match(r"delete /force flash:/(\S+)$", cmd)
+    if m:
+        if STATE["fail_delete"]:
+            return "%Error deleting flash:/" + m.group(1)
+        flash.discard(m.group(1))
+        return ""
+    return None
+
+
+def _extra_answer(cmd):
+    STATE["log"].append(cmd)
+    if cmd == "show ip interface brief":
+        return IP_BRIEF
+    if cmd.startswith("show interface "):
+        name = cmd[len("show interface "):]
+        desc = INTERFACE_DESC.get(name)
+        return (f"{name} is up, line protocol is up\r\n  Hardware is ISR4331-3x1GE\r\n"
+                + (f"  Description: {desc}\r\n" if desc else "") + "  Internet address is 10.0.0.1/24")
+    return _capture_answer(cmd)
+
 
 def _answer(cmd):
     if cmd == "show version":
@@ -24,6 +117,9 @@ def _answer(cmd):
         return "SIP trace for " + cmd[len("show voip trace correlator "):]
     if cmd.startswith("terminal "):
         return ""
+    out = _extra_answer(cmd)
+    if out is not None:
+        return out
     return "% Invalid input detected"
 
 

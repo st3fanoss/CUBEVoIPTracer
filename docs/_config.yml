@@ -1,0 +1,9 @@
+title: CUBE VoIP Tracer
+description: Pull SIP call traces and packet captures from a Cisco CUBE / UBE over SSH - without typing CLI commands by hand.
+theme: jekyll-theme-cayman
+show_downloads: false
+
+plugins:
+  - jekyll-optional-front-matter   # render the plain .md files (CHANGELOG, SECURITY) without front matter
+  - jekyll-titles-from-headings
+  - jekyll-relative-links
