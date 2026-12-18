@@ -2,7 +2,7 @@
 title: CUBE VoIP Tracer
 ---
 
-A small Python tool (Tkinter GUI) that connects to a **Cisco CUBE / UBE** over SSH and gives you
+A small Python tool (Tkinter GUI) that connects to a **Cisco UBE** over SSH and gives you
 **SIP call traces** and **packet captures** with a few clicks.
 
 [Download the latest release]({{ site.github.repository_url }}/releases/latest){: .btn }
