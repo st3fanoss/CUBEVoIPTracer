@@ -111,6 +111,26 @@ try:
           and "complete and copied" in app.status_label["text"])
     check("buttons reset after completion", not app.stop_button.winfo_ismapped() and state(app.pcap_button) == "normal")
 
+    # ---- SFTP server not reachable: pre-check stops the copy, console output + hint are logged
+    mock.reset_state(fail_ping=True, fail_tcp="timeout")
+    tick(GI0); app.start_capture(); wait(lambda: app.cap_state == "capturing")
+    app.stop_capture(); wait(lambda: app.cap_state == "stopped")
+    app.sftp_ip.insert(0, "10.0.0.5"); app.sftp_user.insert(0, "bob"); app.sftp_pass.insert(0, "x"); app.sftp_confirmed()
+    app.copy_to_sftp()
+    check("unreachable server -> back to SFTP box, copy not attempted",
+          wait(lambda: app.cap_state == "stopped" and app.sftp_frame.winfo_ismapped()) and mock.STATE["copies"] == []
+          and not any(c.startswith("copy ") for c in mock.STATE["log"]))
+    check("log has ping + telnet console output and plain-language verdict",
+          "Success rate is 0 percent" in log_text() and "Connection timed out" in log_text() and "STOP:" in log_text())
+    check("pcap still on flash", len(mock.STATE["flash"]) == 1)
+    # ICMP blocked but TCP 22 open -> continues and succeeds
+    mock.STATE["fail_tcp"] = False
+    app.sftp_ip.delete(0, "end"); app.sftp_user.delete(0, "end")
+    app.sftp_ip.insert(0, "10.0.0.5"); app.sftp_user.insert(0, "bob"); app.sftp_pass.insert(0, "x"); app.sftp_confirmed()
+    app.copy_to_sftp()
+    check("ping blocked but port 22 open -> copy done", wait(lambda: app.cap_state == "idle" and not app.busy)
+          and len(mock.STATE["copies"]) == 1 and mock.STATE["flash"] == set())
+
     # ---- copy failure -> retry possible, then Reset clears everything incl. log
     mock.reset_state(fail_copy=True)
     tick(GI0); app.start_capture(); wait(lambda: app.cap_state == "capturing")
@@ -118,7 +138,8 @@ try:
     app.sftp_ip.insert(0, "10.0.0.5"); app.sftp_user.insert(0, "bob"); app.sftp_pass.insert(0, "x"); app.sftp_confirmed()
     app.copy_to_sftp()
     check("failed copy -> SFTP box again, error in log",
-          wait(lambda: app.cap_state == "stopped" and app.sftp_frame.winfo_ismapped()) and "Connection timed out" in log_text())
+          wait(lambda: app.cap_state == "stopped" and app.sftp_frame.winfo_ismapped()) and "Connection timed out" in log_text()
+          and "Hint:" in log_text() and "Router console:" in log_text())
     check("pcap kept in flash after failed copy", len(mock.STATE["flash"]) == 1)
     app.reset_capture()
     check("Reset -> idle, flash + capture cleaned", wait(lambda: app.cap_state == "idle" and not app.busy)

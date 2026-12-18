@@ -23,7 +23,9 @@ import re
 import socket
 import sys
 import threading
+import time
 import tkinter as tk
+import webbrowser
 from datetime import datetime
 from tkinter import ttk, scrolledtext, filedialog, messagebox
 from urllib.parse import quote
@@ -32,7 +34,7 @@ import paramiko
 from netmiko import ConnectHandler, NetmikoAuthenticationException, NetmikoTimeoutException
 
 APP_VERSION = "1.3"
-FOOTER_TEXT = "Stefanos Stavropoulos  ·  stefanos@stavropoulos.me  ·  https://github.com/st3fanoss"   # <-- edit name / contact here
+FOOTER_TEXT = "Stefanos Stavropoulos|mailto:stefanos@stavropoulos.me  ·  https://github.com/st3fanoss  ·  https://stavropoulos.me"   # <-- edit name / contact here; 'text|url' makes a link, http(s):// and mailto: are clickable
 IDLE_TIMEOUT_MS = 15 * 60 * 1000                                       # auto-disconnect when unused
 DATA_DIR = os.path.join(os.path.expanduser("~"), ".cube_voip_tracer")
 KNOWN_HOSTS = os.path.join(DATA_DIR, "known_hosts")
@@ -190,6 +192,50 @@ def validate_sftp(ip, user, password):
     return ip, user
 
 
+def reachability_verdict(ping_ok, tcp_state, tcp_out=""):
+    """Decide whether the SFTP copy is worth trying.
+    ping_ok: router got ICMP replies. tcp_state: True (TCP 22 open) / False (not reachable) / None (could not test).
+    -> (proceed, plain-language message)"""
+    if tcp_state is True:
+        if ping_ok:
+            return True, "SFTP server reachable (ping OK, TCP port 22 open)."
+        return True, "No ping reply (ICMP probably blocked), but TCP port 22 is open - continuing."
+    if tcp_state is None:
+        return True, "TCP port 22 test not possible on this router - trying the copy anyway."
+    if re.search(r"refused", tcp_out, re.IGNORECASE):
+        return False, ("The server is reachable but REFUSED the connection on TCP port 22: the SFTP/SSH service "
+                       "is not running there, or it listens on another port.")
+    if ping_ok:
+        return False, ("The server answers ping, but TCP port 22 is not reachable from the router: the SFTP/SSH "
+                       "service is not running, or a firewall blocks TCP 22 (router -> server).")
+    return False, ("The router cannot reach the SFTP server (no ping reply and TCP port 22 does not answer): "
+                   "check the IP address, the route / VRF / source interface on the router, and any firewall.")
+
+
+def sftp_error_hint(out):
+    """Plain-language explanation for a failed 'copy ... sftp://' output ('' if unknown)."""
+    rules = (
+        (r"timed out|not responding|no response",
+         "The router could not reach the SFTP server (timeout). Check the IP address, the route / VRF / source "
+         "interface on the router, that the SFTP server is running, and that no firewall blocks TCP 22."),
+        (r"refused",
+         "The SFTP server refused the connection: the SFTP/SSH service is not running or uses another port."),
+        (r"unreachable|no route",
+         "No route from the router to the SFTP server. Check routing / VRF / default gateway."),
+        (r"authenticat|permission denied|login|access denied|password",
+         "The server rejected the login or the write: check the SFTP user / password and that the user may "
+         "write to the target directory."),
+        (r"no such file|not found|does not exist",
+         "File or directory not found - on the router (flash:) or on the server (target directory)."),
+        (r"no space|disk full|insufficient",
+         "Not enough free space on the SFTP server."),
+    )
+    for pat, hint in rules:
+        if re.search(pat, out, re.IGNORECASE):
+            return hint
+    return ""
+
+
 class CubeClient:
     """SSH side: host-key trust handling + netmiko session. No tkinter in here."""
 
@@ -322,10 +368,60 @@ class CubeClient:
                 if not re.search(r"(\[confirm\]|\?)\s*$", out):
                     break
                 out += self.device.send_command("", expect_string=pat, read_timeout=900, cmd_verify=False)
-        for secret in (password, quote(password, safe="")):
-            out = out.replace(secret, "***")
+        out = out.replace(f":{quote(password, safe='')}@", ":***@")          # mask the password in URLs only,
+        out = re.sub(r"(sftp://[^:/@\s]*:)[^@\s]*@", r"\1***@", out)        # so a user name equal to it stays readable
         ok = bool(re.search(r"bytes copied|\[OK", out)) and not cli_error(out)   # delete only on positive proof
         return ok, out.strip()
+
+    def ping_check(self, ip):
+        """Ping from the router. -> (ok, console output)"""
+        if not RE_HOST.match(ip) or ip.startswith("-"):
+            raise ValueError("invalid address")
+        out = self._cmd(f"ping {ip} repeat 3 timeout 2", read_timeout=40).strip()
+        m = re.search(r"Success rate is (\d+) percent", out)
+        return bool(m and int(m.group(1)) > 0), out
+
+    def tcp_check(self, ip, port=22, timeout=45):
+        """'telnet <ip> 22' from the router (works when ICMP is blocked).
+        -> (True open | False not reachable | None could not test, console output)"""
+        if not RE_HOST.match(ip) or ip.startswith("-"):
+            raise ValueError("invalid address")
+        dev = self.device
+        with self._lock:
+            dev.clear_buffer()
+            dev.write_channel(f"telnet {ip} {port}\n")
+            buf, state, end = "", None, time.time() + timeout
+            while time.time() < end:
+                time.sleep(0.4)
+                buf += dev.read_channel()
+                if re.search(r"\bOpen\b", buf):
+                    state = True
+                    break
+                if re.search(r"timed out|refused|unreachable|not responding|no route|connection closed|reset by",
+                             buf, re.IGNORECASE):
+                    state = False
+                    break
+                if re.search(r"invalid input|unknown command|unrecognized|ambiguous", buf, re.IGNORECASE):
+                    break                                     # command not available -> state None
+            else:
+                state = False
+                buf += "\n(no answer within the test time)"
+            if state is True or (state is False and "no answer" in buf):
+                time.sleep(0.3)
+                dev.write_channel("\x1e")                     # escape sequence Ctrl+Shift+6, x
+                time.sleep(0.2)
+                dev.write_channel("x")
+                time.sleep(0.6)
+                buf += dev.read_channel()
+                dev.write_channel("disconnect\n")
+                time.sleep(0.6)
+                dev.write_channel("\n")                       # confirm
+            time.sleep(0.8)
+            buf += dev.read_channel()
+            dev.clear_buffer()
+            dev.find_prompt()                                  # resync netmiko with the prompt
+        buf = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", buf)
+        return state, buf.strip()
 
     def delete_flash_file(self, name):
         return self._cmd(f"delete /force flash:/{name}.pcap")
@@ -444,7 +540,7 @@ class CUBEVoIPTracer(tk.Tk):
         self.status_label.grid(row=5, column=0, columnspan=2, padx=5, pady=10, sticky="w")
 
         # footer first so it always stays visible at the bottom
-        ttk.Label(self, text=FOOTER_TEXT, foreground="#666666", anchor="center").pack(side="bottom", fill="x", pady=4)
+        self._build_footer()
 
         self.tabs = ttk.Notebook(self)
         self.tabs.pack(fill="both", expand=True, padx=5)
@@ -526,6 +622,28 @@ class CUBEVoIPTracer(tk.Tk):
 
         self.calls_text = scrolledtext.ScrolledText(calls_frame, wrap=tk.WORD, width=80, height=25)
         self.calls_text.pack(fill="both", expand=True)
+
+    def _build_footer(self):
+        """Footer line; every http(s):// part of FOOTER_TEXT becomes a clickable link."""
+        outer = ttk.Frame(self)
+        outer.pack(side="bottom", fill="x", pady=4)
+        row = ttk.Frame(outer)
+        row.pack()                                    # centered
+        for i, part in enumerate(p.strip() for p in FOOTER_TEXT.split("·")):
+            if not part:
+                continue
+            if i:
+                ttk.Label(row, text="·", foreground="#666666").pack(side="left", padx=6)
+            label, _, url = part.rpartition("|")          # "text|url"  or just "url"  or just "text"
+            if not _:
+                label, url = part, part
+            if re.match(r"^(https?://|mailto:)\S+$", url):
+                lbl = tk.Label(row, text=label, fg="#0b5cad", cursor="hand2", font=("Segoe UI", 9, "underline"),
+                               bg=self.cget("bg"))
+                lbl.bind("<Button-1>", lambda e, u=url: webbrowser.open(u))
+                lbl.pack(side="left")
+            else:
+                ttk.Label(row, text=part, foreground="#666666").pack(side="left")
 
     # ---- state / status helpers (main thread only)
     def update_status(self, message, color):
@@ -768,8 +886,35 @@ class CUBEVoIPTracer(tk.Tk):
         self._show_progress(True)
         threading.Thread(target=self._copy_worker, args=(list(self.captures), self._sftp), daemon=True).start()
 
+    def _preflight_sftp(self, ip):
+        """Ping + TCP 22 test from the router before copying. -> True if the copy should be tried."""
+        self.ui(self._log, f"Checking from the router that the SFTP server {ip} is reachable ...")
+        ping_ok, ping_out = False, ""
+        tcp_state, tcp_out = None, ""
+        try:
+            ping_ok, ping_out = self.client.ping_check(ip)
+        except Exception as e:
+            ping_out = f"{type(e).__name__}: {e}"
+        self.ui(self._log, f"ping {ip}: {'OK' if ping_ok else 'no reply'}\nRouter console:\n{ping_out}")
+        try:
+            tcp_state, tcp_out = self.client.tcp_check(ip, 22)
+        except Exception as e:
+            tcp_out = f"{type(e).__name__}: {e}"
+        label = {True: "port open", False: "NOT reachable", None: "not tested"}[tcp_state]
+        self.ui(self._log, f"telnet {ip} 22: {label}\nRouter console:\n{tcp_out}")
+        proceed, msg = reachability_verdict(ping_ok, tcp_state, tcp_out)
+        self.ui(self._log, ("OK: " if proceed else "STOP: ") + msg)
+        if not proceed:
+            self.status("Status: SFTP server not reachable from the router - copy not attempted.", "red")
+        return proceed
+
     def _copy_worker(self, caps, sftp):
         ip, user, password = sftp
+        if not self._preflight_sftp(ip):
+            self.ui(self._log, "The pcap file(s) are still on the router's flash. Fix the connection and press "
+                               "'Copy to SFTP!' again (do not press Reset).")
+            self.ui(self._copy_done)
+            return
         for c in caps:
             if c["copied"]:
                 continue
@@ -779,7 +924,9 @@ class CUBEVoIPTracer(tk.Tk):
             except Exception as e:
                 ok, out = False, f"{type(e).__name__}: {e}"
             if not ok:
-                self.ui(self._log, f"SFTP copy FAILED for {c['name']}:\n{out}")
+                hint = sftp_error_hint(out)
+                self.ui(self._log, f"SFTP copy FAILED for {c['name']}.\nRouter console:\n{out}"
+                                   + (f"\nHint: {hint}" if hint else ""))
                 continue
             c["copied"] = True
             self.ui(self._log, f"SFTP copy OK for {c['name']}:\n{out}")

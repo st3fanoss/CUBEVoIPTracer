@@ -60,7 +60,7 @@ python cube_voip_tracer_v1.3.py
 
 ```powershell
 pip install pyinstaller
-pyinstaller --name "CUBE VoIP Tracer, v1.3" --onefile --windowed --icon="app_icon.ico" --add-data "app_icon.ico;." cube_voip_tracer_v1.3.py
+pyinstaller --name "CUBE-VoIP-Tracer-v1.3" --onefile --windowed --icon="app_icon.ico" --add-data "app_icon.ico;." cube_voip_tracer_v1.3.py
 ```
 
 The result is an `dist\` .exe (about 18 MB, no Python needed on the target PC).

@@ -66,6 +66,29 @@ class Helpers(unittest.TestCase):
                 t.validate_sftp(*bad)
 
 
+class Reachability(unittest.TestCase):
+    def test_verdict(self):
+        v = t.reachability_verdict
+        self.assertTrue(v(True, True)[0])
+        ok, msg = v(False, True)
+        self.assertTrue(ok); self.assertIn("ICMP", msg)                  # ping blocked but port open -> go on
+        ok, msg = v(True, False, "% Connection timed out")
+        self.assertFalse(ok); self.assertIn("TCP port 22", msg)
+        ok, msg = v(False, False, "% Connection timed out")
+        self.assertFalse(ok); self.assertIn("route", msg)
+        ok, msg = v(True, False, "% Connection refused by remote host")
+        self.assertFalse(ok); self.assertIn("REFUSED", msg)
+        self.assertTrue(v(True, None)[0])                                # could not test -> try the copy
+
+    def test_error_hint(self):
+        h = t.sftp_error_hint
+        self.assertIn("timeout", h("% Connection timed out; remote host not responding"))
+        self.assertIn("refused", h("%Error: Connection refused"))
+        self.assertIn("login", h("%Error writing: Permission denied"))
+        self.assertIn("route", h("% No route to host").lower())
+        self.assertEqual(h("something unknown"), "")
+
+
 class Router(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -148,6 +171,38 @@ class Router(unittest.TestCase):
         self.assertIn("Connection timed out", out)
         self.assertNotIn("secret", out)
         self.assertEqual(mock.STATE["flash"], {"gi000_z.pcap"})   # kept so the user can retry
+
+    def test_ping_check(self):
+        ok, out = self.c.ping_check("10.0.0.5")
+        self.assertTrue(ok); self.assertIn("100 percent", out)
+        mock.STATE["fail_ping"] = True
+        ok, out = self.c.ping_check("10.0.0.5")
+        self.assertFalse(ok); self.assertIn("0 percent", out)
+        with self.assertRaises(ValueError):
+            self.c.ping_check("1.2.3.4; reload")
+
+    def test_tcp_check_open_and_session_cleaned_up(self):
+        state, out = self.c.tcp_check("10.0.0.5", 22)
+        self.assertIs(state, True); self.assertIn("Open", out)
+        self.assertIn("disconnect", mock.STATE["log"])            # telnet session closed again
+        self.assertEqual(self.c.get_info()[2], "CUBE1")             # SSH session still usable afterwards
+
+    def test_tcp_check_failures(self):
+        mock.STATE["fail_tcp"] = "timeout"
+        state, out = self.c.tcp_check("10.0.0.5", 22)
+        self.assertIs(state, False); self.assertIn("timed out", out)
+        mock.STATE["fail_tcp"] = "refused"
+        state, out = self.c.tcp_check("10.0.0.5", 22)
+        self.assertIs(state, False); self.assertIn("refused", out)
+        self.assertEqual(self.c.get_info()[2], "CUBE1")
+
+    def test_password_equal_to_user_masked_only_in_url(self):
+        self.c.start_capture("GigabitEthernet0/0/0", "gi000_m")
+        self.c.stop_and_export("GigabitEthernet0/0/0", "gi000_m")
+        mock.STATE["fail_copy"] = True
+        ok, out = self.c.copy_to_sftp("gi000_m", "10.0.0.5", "cisco", "cisco")
+        self.assertFalse(ok)
+        self.assertNotIn("cisco:cisco@", out)
 
     def test_cleanup_capture(self):
         self.c.start_capture("GigabitEthernet0/0/0", "gi000_c")

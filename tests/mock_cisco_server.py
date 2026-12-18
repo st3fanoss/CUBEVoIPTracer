@@ -31,7 +31,7 @@ def reset_state(**flags):
     """Fresh router state. flags: fail_start / fail_export / fail_copy / fail_delete (bool)."""
     STATE.clear()
     STATE.update(captures={}, flash=set(), copies=[], log=[], fail_start=False, fail_export=False,
-                 fail_copy=False, fail_delete=False)
+                 fail_copy=False, fail_delete=False, fail_ping=False, fail_tcp=False)   # fail_tcp: False|"timeout"|"refused"
     STATE.update(flags)
 
 
@@ -91,6 +91,10 @@ def _capture_answer(cmd):
             return "%Error deleting flash:/" + m.group(1)
         flash.discard(m.group(1))
         return ""
+    if re.match(r"ping (\S+) repeat 3 timeout 2$", cmd):
+        if STATE["fail_ping"]:
+            return "Type escape sequence to abort.\r\n.....\r\nSuccess rate is 0 percent (0/3)"
+        return "Type escape sequence to abort.\r\n!!!\r\nSuccess rate is 100 percent (3/3), round-trip min/avg/max = 1/1/2 ms"
     return None
 
 
@@ -151,16 +155,43 @@ def _serve_client(sock, host_key):
             return
         ch.send("\r\n*** authorized users only ***\r\n\r\n" + PROMPT)
         line = ""
+        in_session, esc = False, False            # inside a 'telnet <ip> 22' session until Ctrl+Shift+6 x
         while True:
             data = ch.recv(1024)
             if not data:
                 break
             for c in data.decode(errors="ignore"):
+                if c == "\x00":                   # NUL padding is ignored by a real CLI as well
+                    continue
+                if in_session:
+                    if c == "\x1e":
+                        esc = True
+                    elif esc and c == "x":
+                        in_session = esc = False
+                        ch.send("\r\n" + PROMPT)
+                    else:
+                        esc = False
+                    continue
                 if c in "\r\n":
                     if not line:
                         ch.send("\r\n" + PROMPT)
                         continue
                     cmd, line = line, ""
+                    if cmd.startswith("telnet "):
+                        STATE["log"].append(cmd)
+                        ip = cmd.split()[1]
+                        if STATE["fail_tcp"] == "refused":
+                            ch.send(f"{cmd}\r\nTrying {ip}, 22 ... \r\n% Connection refused by remote host\r\n\r\n" + PROMPT)
+                        elif STATE["fail_tcp"]:
+                            ch.send(f"{cmd}\r\nTrying {ip}, 22 ... \r\n% Connection timed out; remote host not responding\r\n\r\n" + PROMPT)
+                        else:
+                            ch.send(f"{cmd}\r\nTrying {ip}, 22 ... Open\r\nSSH-2.0-MockSSH\r\n")
+                            in_session = True
+                        continue
+                    if cmd == "disconnect":
+                        STATE["log"].append(cmd)
+                        ch.send("disconnect\r\nClosing connection to 1.2.3.4 [confirm]")
+                        continue
                     out = _answer(cmd)
                     ch.send(cmd + "\r\n" + (out + "\r\n" if out else "") + PROMPT)
                 else:
